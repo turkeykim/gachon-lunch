@@ -5,8 +5,8 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    # Monday 10:17 in Korea Standard Time (01:17 UTC).
-    - cron: '17 1 * * 1'
+    # Monday 07:30 in Korea Standard Time (Sunday 22:30 UTC).
+    - cron: '30 22 * * 0'
 
 permissions:
   contents: read
@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     timeout-minutes: 5
     outputs:
       artifact_name: ${{ steps.artifact.outputs.name }}
