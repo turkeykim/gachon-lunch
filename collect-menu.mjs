@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 const sources = {
-  vision: 'https://www.gachon.ac.kr/kor/7347/subview.do',
-  education: 'https://www.gachon.ac.kr/kor/7349/subview.do',
+  vision: 'https://www.gachon.ac.kr/diet/kor/4/view.do',
+  education: 'https://www.gachon.ac.kr/diet/kor/6/view.do',
 };
 
 const execFileAsync = promisify(execFile);
@@ -87,13 +87,18 @@ async function fetchSchoolPage(source, attempt) {
   return new Response(stdout);
 }
 
+function hasMenu(days) {
+  return Object.values(days).some(meals => meals.some(meal => meal.items.length > 0));
+}
+
 async function fetchMenu(id, source, week, fetchPage) {
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const response = await fetchPage(source, attempt);
       if (!response.ok) throw new Error('HTTP ' + response.status);
-      const days = parseMenu(await response.text());
-      if (!Object.keys(days).some(day => mondayOf(day) === week)) return [id, { status: 'unpublished', days: {} }];
+      const days = Object.fromEntries(Object.entries(parseMenu(await response.text()))
+        .filter(([day]) => mondayOf(day) === week));
+      if (!hasMenu(days)) return [id, { status: 'unpublished', days: {} }];
       console.log(id + ': parsed ' + Object.keys(days).length + ' dates');
       return [id, { status: 'ok', days }];
     } catch (error) {
@@ -134,22 +139,66 @@ export async function includeSavedWeek(current, snapshot = new URL('./manual-men
   }
 }
 
+const weeklyFile = new URL('./weekly-menus.json', import.meta.url);
+
+async function readWeekly(week) {
+  try {
+    const saved = JSON.parse(await readFile(weeklyFile, 'utf8'));
+    return saved.week === week ? saved.restaurants : {};
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw error;
+  }
+}
+
+function verified(result, week) {
+  return result?.status === 'ok' && Number.isFinite(Date.parse(result.checkedAt))
+    && result.days && Object.keys(result.days).every(day => mondayOf(day) === week)
+    && hasMenu(result.days);
+}
+
+async function refreshWeekly() {
+  const current = await collectMenus();
+  const saved = await readWeekly(current.week);
+  let refreshed = 0;
+  for (const [id, result] of Object.entries(current.restaurants)) {
+    if (result.status !== 'ok') continue;
+    saved[id] = { ...result, checkedAt: current.checkedAt };
+    refreshed++;
+  }
+  if (!refreshed) throw new Error('이번 주에 게시된 공식 식단을 가져오지 못했습니다.');
+  const temporary = new URL('./weekly-menus.json.' + process.pid + '.tmp', import.meta.url);
+  await writeFile(temporary, JSON.stringify({ week: current.week, restaurants: saved }, null, 2) + '\n');
+  await rename(temporary, weeklyFile);
+  console.log('이번 주 공식 식단 저장:', refreshed, '/', Object.keys(sources).length);
+}
+
 async function buildSite() {
   const current = await collectMenus();
-  if (Object.values(current.restaurants).some(result => result.status === 'unavailable')) {
+  const weekly = await readWeekly(current.week);
+  for (const [id, result] of Object.entries(current.restaurants)) {
+    if (result.status === 'ok') result.checkedAt = current.checkedAt;
+    else if (verified(weekly[id], current.week)) current.restaurants[id] = weekly[id];
+  }
+  if (Object.values(current.restaurants).some(result => result.status !== 'ok')) {
     const previous = await lastPublished(process.env.PAGES_BASE_URL, current.week);
     for (const [id, result] of Object.entries(current.restaurants)) {
       const saved = previous?.[id];
-      if (result.status === 'unavailable' && (saved?.status === 'ok' || saved?.status === 'stale')) {
+      if (result.status !== 'ok' && (saved?.status === 'ok' || saved?.status === 'stale')) {
         current.restaurants[id] = { status: 'stale', days: saved.days };
       }
     }
   }
   await includeSavedWeek(current);
+  const timestamps = Object.values(current.restaurants).map(result => result.checkedAt).filter(Boolean);
+  if (timestamps.length) current.checkedAt = timestamps.sort().at(-1);
   const dist = new URL('./dist/', import.meta.url);
   await mkdir(dist, { recursive: true });
   await writeFile(new URL('index.html', dist), await readFile(new URL('index.html', import.meta.url)));
   await writeFile(new URL('menus.json', dist), JSON.stringify(current));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await buildSite();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv[2] === '--snapshot') await refreshWeekly();
+  else await buildSite();
+}
