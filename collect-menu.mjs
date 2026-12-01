@@ -51,8 +51,9 @@ export function parseMenu(html) {
     }
     if (!kind) continue;
     const price = cost ? Number(cost[1].replaceAll(',', '')) : category.includes('천원') ? 1000 : null;
-    const available = items.length > 0 && !items.every((item) => /^[-–—]+$/.test(item));
-    const notice = kind === 'salad' && /^\*/.test(items[0] ?? '');
+    const available = items.length > 0 && !items.every((item) => /^[-–—]+$|^등록된 식단\s*내용.*없습니다\.?$/.test(item));
+    const firstItem = items[0] ?? '';
+    const notice = /^※/.test(firstItem) || (kind === 'salad' && /^\*/.test(firstItem));
     days[date].push({ kind, label: category.replace(/[\d,]+\s*원/g, '').trim(), price: available && !notice ? price : null, items: available ? items : [], notice });
   }
   return days;
@@ -122,6 +123,17 @@ async function lastPublished(base, week) {
   }
 }
 
+export async function includeSavedWeek(current, snapshot = new URL('./manual-menus.json', import.meta.url)) {
+  const saved = JSON.parse(await readFile(snapshot, 'utf8'));
+  if (saved.week !== current.week) return;
+  for (const [id, result] of Object.entries(current.restaurants)) {
+    const days = saved.restaurants[id];
+    if (days && (result.status === 'unavailable' || result.status === 'unpublished')) {
+      current.restaurants[id] = { status: 'stale', days };
+    }
+  }
+}
+
 async function buildSite() {
   const current = await collectMenus();
   if (Object.values(current.restaurants).some(result => result.status === 'unavailable')) {
@@ -133,6 +145,7 @@ async function buildSite() {
       }
     }
   }
+  await includeSavedWeek(current);
   const dist = new URL('./dist/', import.meta.url);
   await mkdir(dist, { recursive: true });
   await writeFile(new URL('index.html', dist), await readFile(new URL('index.html', import.meta.url)));
