@@ -19,6 +19,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      artifact_name: ${{ steps.artifact.outputs.name }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -32,8 +34,12 @@ jobs:
         run: node collect-menu.mjs
         env:
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+      - name: Identify this build's Pages artifact
+        id: artifact
+        run: echo "name=github-pages-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@v4
         with:
+          name: ${{ steps.artifact.outputs.name }}
           path: dist
 
   deploy:
@@ -49,3 +55,5 @@ jobs:
     steps:
       - uses: actions/deploy-pages@v4
         id: deploy
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact_name }}

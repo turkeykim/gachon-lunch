@@ -1,10 +1,14 @@
+import { execFile } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
 const sources = {
   vision: 'https://www.gachon.ac.kr/kor/7347/subview.do',
   education: 'https://www.gachon.ac.kr/kor/7349/subview.do',
 };
+
+const execFileAsync = promisify(execFile);
 
 const htmlEntities = { amp: '&', nbsp: ' ', lt: '<', gt: '>', quot: '"', apos: "'", middot: '·', ndash: '–', bull: '•' };
 
@@ -66,23 +70,40 @@ function mondayOf(day) {
 }
 
 
+async function fetchSchoolPage(source, attempt) {
+  if (attempt === 1) {
+    return fetch(source, {
+      signal: AbortSignal.timeout(12000),
+      headers: { Accept: 'text/html', 'Accept-Language': 'ko-KR,ko;q=0.9' },
+    });
+  }
+
+  const { stdout } = await execFileAsync(process.platform === 'win32' ? 'curl.exe' : 'curl', [
+    '--fail', '--silent', '--show-error', '--location', '--max-redirs', '3',
+    '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '25', '--max-time', '40',
+    '--header', 'Accept: text/html', '--header', 'Accept-Language: ko-KR,ko;q=0.9', source,
+  ], { maxBuffer: 4 * 1024 * 1024 });
+  return new Response(stdout);
+}
+
 async function fetchMenu(id, source, week, fetchPage) {
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const response = await fetchPage(source, { signal: AbortSignal.timeout(12000), headers: { Accept: 'text/html', 'Accept-Language': 'ko-KR,ko;q=0.9' } });
+      const response = await fetchPage(source, attempt);
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const days = parseMenu(await response.text());
       if (!Object.keys(days).some(day => mondayOf(day) === week)) return [id, { status: 'unpublished', days: {} }];
       console.log(id + ': parsed ' + Object.keys(days).length + ' dates');
       return [id, { status: 'ok', days }];
     } catch (error) {
-      console.warn(id + ', attempt ' + attempt + ': ' + error.message);
+      const detail = error.stderr?.trim() || error.cause?.code || error.message;
+      console.warn(`${id}, attempt ${attempt}: ${detail}`);
     }
   }
   return [id, { status: 'unavailable', days: {} }];
 }
 
-export async function collectMenus({ today = koreaDate(), fetchPage = fetch } = {}) {
+export async function collectMenus({ today = koreaDate(), fetchPage = fetchSchoolPage } = {}) {
   const week = mondayOf(today);
   const entries = await Promise.all(Object.entries(sources).map(([id, source]) => fetchMenu(id, source, week, fetchPage)));
   return { week, checkedAt: new Date().toISOString(), restaurants: Object.fromEntries(entries) };
