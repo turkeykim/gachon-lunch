@@ -5,8 +5,8 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    # 08:17, 11:17, and 17:17 in Korea Standard Time.
-    - cron: '17 2,8,23 * * *'
+    # Monday 10:17 in Korea Standard Time (01:17 UTC).
+    - cron: '17 1 * * 1'
 
 permissions:
   contents: read
